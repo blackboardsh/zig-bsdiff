@@ -145,3 +145,23 @@ test('build identity changes for target, compiler, source, flags, and either wra
   writeFileSync(join(wrapperDir, 'zig_wrapper.h'), 'new wrapper header');
   assert.notEqual(libsaisBuildKey(options), changedC);
 });
+
+test('backend and static runtime identity invalidate the compiled libsais cache', (t) => {
+  const f = fixture(t);
+  const wrapperDir = join(f.root, 'backend wrapper');
+  mkdirSync(wrapperDir);
+  writeFileSync(join(wrapperDir, 'zig_wrapper.c'), 'wrapper source');
+  writeFileSync(join(wrapperDir, 'zig_wrapper.h'), 'wrapper header');
+  const options = { target: 'aarch64-linux', zigVersion: '0.17.0', cflags: ['-O3'], wrapperDir, source: f.source };
+  const serial = libsaisBuildKey(options);
+  assert.equal(libsaisBuildKey({ ...options, backend: { name: 'serial' }, runtime: null }), serial);
+  const backend = { name: 'openmp', runtimeTarget: 'aarch64-linux', runtimeDirectory: 'vendors/openmp/aarch64-linux' };
+  const parallel = libsaisBuildKey({ ...options, backend });
+  assert.notEqual(parallel, serial);
+  const runtime = { key: 'runtime-build-a', files: { 'lib/libomp.a': 'archive-a', 'include/omp.h': 'header-a' } };
+  const linked = libsaisBuildKey({ ...options, backend, runtime });
+  assert.notEqual(linked, parallel);
+  assert.equal(libsaisBuildKey({ ...options, backend, runtime: structuredClone(runtime) }), linked);
+  assert.notEqual(libsaisBuildKey({ ...options, backend, runtime: { ...runtime, key: 'runtime-build-b' } }), linked);
+  assert.notEqual(libsaisBuildKey({ ...options, backend, runtime: { ...runtime, files: { ...runtime.files, 'lib/libomp.a': 'archive-b' } } }), linked);
+});

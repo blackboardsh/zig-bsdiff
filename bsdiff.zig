@@ -183,14 +183,19 @@ pub fn calculateDifferences(allocator: *std.mem.Allocator, io: std.Io, oldData: 
     defer allocator.free(suffixIndexes);
 
     std.debug.print("Building suffix array with libsais64...\n", .{});
+    // Capture the process CPU allowance before the OpenMP runtime initializes.
+    const cpuCount = std.Thread.getCpuCount() catch 4;
     const saisStart = nowMs(io);
 
     // Use libsais64 for fast suffix array construction (3-7x faster than qsufsort)
     const oldDataLen: i64 = @intCast(oldData.len);
-    const result = libsais.zig_libsais64_wrapper(
+    var suffixThreads: i32 = 1;
+    const result = libsais.zig_libsais64_parallel_wrapper(
         oldData.ptr,
         suffixIndexes.ptr,
         oldDataLen,
+        @intCast(@min(cpuCount, std.math.maxInt(i32))),
+        &suffixThreads,
     );
 
     if (result != 0) {
@@ -199,6 +204,9 @@ pub fn calculateDifferences(allocator: *std.mem.Allocator, io: std.Io, oldData: 
     }
 
     const saisTime = nowMs(io) - saisStart;
+    std.debug.print("Suffix array backend: {s}, requested threads: {d}\n", .{
+        if (suffixThreads > 1) "OpenMP" else "serial", suffixThreads,
+    });
     const saisTimeSec = @as(f64, @floatFromInt(saisTime)) / 1000.0;
     std.debug.print("Suffix array built in {d:.2}s\n", .{saisTimeSec});
 
@@ -211,7 +219,6 @@ pub fn calculateDifferences(allocator: *std.mem.Allocator, io: std.Io, oldData: 
     const diffPhaseStart = nowMs(io);
 
     // Determine number of chunks based on CPU count
-    const cpuCount = std.Thread.getCpuCount() catch 4;
     // Use all available CPUs, but ensure chunks are at least 1MB to avoid excessive overhead
     const minChunkSize: usize = 1024 * 1024; // 1MB minimum
     const maxChunksBySize = newsize / minChunkSize;

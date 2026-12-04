@@ -2,13 +2,6 @@ name: Linux parallel suffix experiment
 
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/linux-arm-suffix-performance]
-    paths:
-      - .github/workflows/linux-openmp-benchmark.yml
-      - scripts/openmp-source*.js
-      - scripts/setup-openmp.js
-      - scripts/benchmark-suffix-openmp.*
 
 permissions:
   contents: read

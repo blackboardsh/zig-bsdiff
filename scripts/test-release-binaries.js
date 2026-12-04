@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const directory = resolve(process.argv[2] ?? 'dist');
@@ -9,6 +9,9 @@ const arch = process.argv[3] ?? process.arch;
 assert.ok(['arm64', 'x64'].includes(arch), 'Supported release architecture');
 assert.equal(process.arch, arch, 'Run release validation in a native target process');
 const binaries = ['bsdiff', 'bspatch'].map((name) => join(directory, `${name}${process.platform === 'win32' ? '.exe' : ''}`));
+assert.ok(readFileSync(join(directory, 'LICENSE.libsais')).length > 0);
+const parallelSuffix = process.platform === 'linux' && arch === 'arm64';
+if (parallelSuffix) assert.ok(readFileSync(join(directory, 'LICENSE.openmp')).length > 0);
 if (process.platform === 'win32') {
   for (const binary of binaries) {
     const bytes = readFileSync(binary);
@@ -38,13 +41,43 @@ try {
   const updated = join(temporary, 'updated.bin');
   const patch = join(temporary, 'patch.bin');
   const restored = join(temporary, 'restored.bin');
-  const before = Buffer.from('Native binary patch roundtrip\n'.repeat(4096));
-  const after = Buffer.concat([before.subarray(0, 10000), Buffer.from('modified content'), before.subarray(10500)]);
-  writeFileSync(original, before);
-  writeFileSync(updated, after);
-  execFileSync(binaries[0], [original, updated, patch, '--use-zstd'], { stdio: 'inherit' });
-  execFileSync(binaries[1], [original, restored, patch], { stdio: 'inherit' });
-  assert.deepEqual(readFileSync(restored), after);
+  // Cross the production suffix threshold and exercise a size-changing patch.
+  const before = Buffer.alloc(2 * 1024 * 1024 + 257);
+  let seed = 0x12345678;
+  for (let index = 0; index < before.length; index++) {
+    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+    before[index] = seed & 255;
+  }
+  const after = Buffer.concat([before.subarray(0, 10000), Buffer.from('modified content'), before.subarray(10500), Buffer.from('new tail')]);
+  const cleanEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(OMP_|KMP_)/.test(key)));
+  const cases = parallelSuffix
+    ? [
+      { environment: {} },
+      { environment: { OMP_THREAD_LIMIT: '1' } },
+      { environment: { OMP_PROC_BIND: 'close', OMP_PLACES: 'cores' } },
+      { environment: { OMP_PROC_BIND: 'close', OMP_PLACES: 'cores' }, small: true },
+    ]
+    : [{ environment: {} }];
+  for (const { environment, small = false } of cases) {
+    const expected = small ? after.subarray(0, 128 * 1024) : after;
+    writeFileSync(original, small ? before.subarray(0, 128 * 1024) : before);
+    writeFileSync(updated, expected);
+    const result = spawnSync(binaries[0], [original, updated, patch, '--use-zstd'], {
+      encoding: 'utf8', env: { ...cleanEnvironment, ...environment }, timeout: 120000,
+    });
+    process.stdout.write(result.stdout ?? '');
+    process.stderr.write(result.stderr ?? '');
+    assert.equal(result.status, 0, `Patch generation failed: ${JSON.stringify(environment)} ${result.error ?? ''}`);
+    if (parallelSuffix && availableParallelism() > 1) {
+      assert.match(result.stderr, small
+        ? /Suffix array backend: serial, requested threads: 1\b/
+        : /Suffix array backend: OpenMP, requested threads: (?:[2-9]|1[0-6])\b/);
+      assert.match(result.stderr, new RegExp(`Parallel diff with ${small ? 1 : 2} chunks on ${availableParallelism()} CPUs`));
+    }
+    execFileSync(binaries[1], [original, restored, patch], { stdio: 'inherit', timeout: 120000 });
+    assert.deepEqual(readFileSync(restored), expected);
+    console.log(`Packaged roundtrip passed with ${JSON.stringify(environment)}, small=${small}`);
+  }
   console.log(`Validated ${arch} release binaries and binary patch roundtrip`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });

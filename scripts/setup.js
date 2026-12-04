@@ -12,6 +12,8 @@ import { existsSync, mkdirSync, renameSync, rmSync, unlinkSync, readFileSync, wr
 import { join } from 'path';
 import { resolveBuildTarget } from './build-target.js';
 import { ensureLibsaisSource, libsaisBuildKey } from './libsais-source.js';
+import { libsaisBackend } from './build-backend.js';
+import { buildOpenmp } from './setup-openmp.js';
 
 const ZIG_VERSION = '0.17.0';
 
@@ -31,6 +33,7 @@ async function vendorLibsais() {
   const libsaisLib = join(libsaisDir, 'libsais.a');
   const targetStamp = join(libsaisDir, '.build-target');
   const zigTarget = resolveBuildTarget();
+  const backend = libsaisBackend(zigTarget);
   const wrapperDir = join(process.cwd(), 'src', 'libsais-wrapper');
   // Compile for the artifact, which may differ from the compiler's host.
   const cflags = ['-target', zigTarget, '-mcpu=baseline', '-c', '-O3', '-std=c99'];
@@ -42,7 +45,14 @@ async function vendorLibsais() {
     // Check the actual source contents before trusting a compiled cache. A
     // version change must replace old sources, not just change the build stamp.
     if (ensureLibsaisSource(libsaisDir)) console.log('✓ Pinned libsais source verified and installed');
-    const buildKey = libsaisBuildKey({ target: zigTarget, zigVersion: ZIG_VERSION, cflags, wrapperDir });
+    let runtime = null;
+    if (backend.name === 'openmp') {
+      const runtimeDir = buildOpenmp({ target: backend.runtimeTarget, jobs: 4 });
+      const receipt = JSON.parse(readFileSync(join(runtimeDir, 'receipt.json'), 'utf8'));
+      runtime = { key: receipt.key, identity: receipt.identity, files: receipt.files };
+      cflags.push('-DLIBSAIS_OPENMP', '-fopenmp', '-I', join(runtimeDir, 'include'));
+    }
+    const buildKey = libsaisBuildKey({ target: zigTarget, zigVersion: ZIG_VERSION, cflags, wrapperDir, backend, runtime });
     if (existsSync(libsaisLib) && existsSync(targetStamp) && readFileSync(targetStamp, 'utf8') === buildKey) {
       console.log('✓ libsais already vendored and compiled');
       return;

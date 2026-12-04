@@ -1,7 +1,55 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const bsdiff = @import("bsdiff.zig");
 const bspatch = @import("bspatch.zig");
 const libsais = @import("libsais");
+
+test "parallel suffix backend matches serial across threshold and thread counts" {
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x64_2026);
+    const input = try allocator.alloc(u8, 1024 * 1024 + 257);
+    defer allocator.free(input);
+    prng.random().bytes(input);
+    const original = try allocator.dupe(u8, input);
+    defer allocator.free(original);
+    const expected = try allocator.alloc(i64, input.len);
+    defer allocator.free(expected);
+    const actual = try allocator.alloc(i64, input.len + 2);
+    defer allocator.free(actual);
+    for ([_]usize{ 1, 1024 * 1024 - 1, 1024 * 1024, input.len }) |length| {
+        const reference_cpus = try std.Thread.getCpuCount();
+        const reference_affinity = if (builtin.os.tag == .linux) try std.posix.sched_getaffinity(0) else {};
+        try std.testing.expectEqual(@as(i64, 0), libsais.zig_libsais64_wrapper(input.ptr, expected.ptr, @intCast(length)));
+        try std.testing.expectEqual(reference_cpus, try std.Thread.getCpuCount());
+        if (builtin.os.tag == .linux) try std.testing.expectEqualDeep(reference_affinity, try std.posix.sched_getaffinity(0));
+        for ([_]i32{ 1, 2, 4 }) |available| {
+            @memset(actual, -1);
+            var requested: i32 = 0;
+            const before_cpus = try std.Thread.getCpuCount();
+            const before_affinity = if (builtin.os.tag == .linux) try std.posix.sched_getaffinity(0) else {};
+            try std.testing.expectEqual(@as(i64, 0), libsais.zig_libsais64_parallel_wrapper(input.ptr, actual[1..].ptr, @intCast(length), available, &requested));
+            try std.testing.expectEqual(before_cpus, try std.Thread.getCpuCount());
+            if (builtin.os.tag == .linux) try std.testing.expectEqualDeep(before_affinity, try std.posix.sched_getaffinity(0));
+            try std.testing.expect(requested >= 1 and requested <= available);
+            if (length < 1024 * 1024 or available == 1) try std.testing.expectEqual(@as(i32, 1), requested);
+            try std.testing.expectEqualSlices(i64, expected[0..length], actual[1 .. length + 1]);
+            try std.testing.expectEqual(@as(i64, -1), actual[0]);
+            try std.testing.expectEqual(@as(i64, -1), actual[length + 1]);
+            try std.testing.expectEqualSlices(u8, original, input);
+        }
+    }
+}
+
+test "suffix backend preserves caller CPU access when the library rejects input" {
+    var requested: i32 = 0;
+    const before_cpus = try std.Thread.getCpuCount();
+    const before_affinity = if (builtin.os.tag == .linux) try std.posix.sched_getaffinity(0) else {};
+    // Large enough to enter the runtime path, but invalid pointers make the
+    // library return before sorting. Cleanup must still restore caller state.
+    try std.testing.expectEqual(@as(i64, -1), libsais.zig_libsais64_parallel_wrapper(null, null, 1024 * 1024, 4, &requested));
+    try std.testing.expectEqual(before_cpus, try std.Thread.getCpuCount());
+    if (builtin.os.tag == .linux) try std.testing.expectEqualDeep(before_affinity, try std.posix.sched_getaffinity(0));
+}
 
 test "vendored suffix arrays match a reference sort without modifying input" {
     var prng = std.Random.DefaultPrng.init(0x12_03);
@@ -293,12 +341,12 @@ test "bsdiff/bspatch parallel chunk boundary handling" {
     // Also make small scattered changes to create more interesting diff patterns
     // These changes in the "identical" regions create entries with non-trivial seekBy values
     const changePositions = [_]usize{
-        500 * 1024,       // 500KB - in region A
-        1500 * 1024,      // 1.5MB - in region A
-        4 * 1024 * 1024,  // 4MB - in region C
-        5 * 1024 * 1024,  // 5MB - in region C
-        6 * 1024 * 1024,  // 6MB - in region C
-        9 * 1024 * 1024,  // 9MB - in region E
+        500 * 1024, // 500KB - in region A
+        1500 * 1024, // 1.5MB - in region A
+        4 * 1024 * 1024, // 4MB - in region C
+        5 * 1024 * 1024, // 5MB - in region C
+        6 * 1024 * 1024, // 6MB - in region C
+        9 * 1024 * 1024, // 9MB - in region E
     };
 
     for (changePositions) |pos| {

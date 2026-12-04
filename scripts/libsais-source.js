@@ -99,13 +99,15 @@ export function ensureLibsaisSource(directory, { source = LIBSAIS_SOURCE, downlo
   }
 }
 
-export function libsaisBuildKey({ target, zigVersion, cflags, wrapperDir, source = LIBSAIS_SOURCE }) {
+export function libsaisBuildKey({ target, zigVersion, cflags, wrapperDir, source = LIBSAIS_SOURCE, backend = { name: 'serial' }, runtime = null }) {
   return JSON.stringify({
-    schema: 1,
+    schema: 2,
     target,
     zigVersion,
     source,
     cflags,
+    backend,
+    runtime,
     wrapper: Object.fromEntries(['zig_wrapper.c', 'zig_wrapper.h']
       .map((name) => [name, sha256(readFileSync(join(wrapperDir, name)))])),
   }, null, 2);

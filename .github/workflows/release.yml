@@ -80,7 +80,15 @@ jobs:
       # instructions that crashed on some Intel CPUs and ARM64 emulation.)
 
       - name: Setup dependencies
+        if: matrix.platform != 'linux' || matrix.arch != 'arm64'
         run: |
+          node scripts/setup.js --target=${{ matrix.zig-target }}
+
+      - name: Setup Linux ARM dependencies and static OpenMP
+        if: matrix.platform == 'linux' && matrix.arch == 'arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build python3
           node scripts/setup.js --target=${{ matrix.zig-target }}
 
       - name: Build binaries
@@ -105,7 +113,7 @@ jobs:
           done
 
       - name: Test build target selection
-        run: node --test scripts/build-target.test.js scripts/libsais-source.test.js
+        run: node --test scripts/build-target.test.js scripts/build-backend.test.js scripts/libsais-source.test.js scripts/openmp-source.test.js
 
       - name: Test
         if: matrix.cross != true
@@ -139,7 +147,11 @@ jobs:
           if [ "${{ matrix.platform }}" = "win32" ]; then
             tar -czf ../zig-bsdiff-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz bsdiff.exe bspatch.exe LICENSE.libsais
           else
-            tar -czf ../zig-bsdiff-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz bsdiff bspatch LICENSE.libsais
+            licenses=(LICENSE.libsais)
+            if [ "${{ matrix.platform }}-${{ matrix.arch }}" = "linux-arm64" ]; then
+              licenses+=(LICENSE.openmp)
+            fi
+            tar -czf ../zig-bsdiff-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz bsdiff bspatch "${licenses[@]}"
           fi
 
       - name: Upload artifact
@@ -207,7 +219,7 @@ jobs:
         run: node scripts/upload-release-r2.js --artifacts=artifacts
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           files: |
