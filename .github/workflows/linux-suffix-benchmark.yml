@@ -1,44 +1,45 @@
 name: Linux suffix benchmark
+run-name: Linux suffix benchmark (${{ inputs.provider || 'github' }})
 
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/linux-arm-suffix-performance]
-    paths:
-      - .github/workflows/linux-suffix-benchmark.yml
-      - scripts/benchmark*.mjs
-      - scripts/setup.js
-      - scripts/build-target.js
-      - scripts/libsais-source*.js
-      - scripts/test-release-binaries.js
-      - build.zig
-      - bsdiff.zig
-      - bspatch.zig
-      - tests.zig
-      - src/libsais-wrapper/**
+    inputs:
+      provider:
+        description: Runner provider for the identical four-CPU comparison
+        type: choice
+        required: true
+        default: github
+        options:
+          - github
+          - namespace
 
 permissions:
   contents: read
 
 concurrency:
-  group: linux-suffix-benchmark-${{ github.ref }}
+  group: linux-suffix-benchmark-${{ github.ref }}-${{ inputs.provider || 'github' }}
   cancel-in-progress: true
 
 jobs:
   benchmark:
-    name: Native ${{ matrix.arch }} baseline vs candidate
-    runs-on: ${{ matrix.runner }}
+    name: Native ${{ inputs.provider || 'github' }} ${{ matrix.arch }} baseline vs candidate
+    runs-on: ${{ inputs.provider == 'namespace' && matrix.namespaceRunner || matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04-arm
+            namespaceRunner: namespace-profile-linux-arm
             arch: arm64
             target: aarch64-linux
           - runner: ubuntu-24.04
+            namespaceRunner: namespace-profile-linux-x64
             arch: x64
             target: x86_64-linux
+    env:
+      BENCHMARK_PROVIDER: ${{ inputs.provider || 'github' }}
+      BENCHMARK_RUNNER_LABEL: ${{ inputs.provider == 'namespace' && matrix.namespaceRunner || matrix.runner }}
     defaults:
       run:
         shell: bash
@@ -59,6 +60,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Record runner selection
+        run: |
+          node --input-type=module <<'NODE'
+          import { mkdirSync, writeFileSync } from 'node:fs';
+          mkdirSync('benchmark-results', { recursive: true });
+          writeFileSync('benchmark-results/provider.json', JSON.stringify({
+            provider: process.env.BENCHMARK_PROVIDER,
+            requestedRunner: process.env.BENCHMARK_RUNNER_LABEL,
+            runnerName: process.env.RUNNER_NAME,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            commit: process.env.GITHUB_SHA,
+          }, null, 2) + '\n');
+          NODE
       - name: Install benchmark tools
         run: |
           sudo apt-get update -qq
@@ -86,7 +101,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: linux-suffix-${{ matrix.arch }}-${{ github.run_attempt }}
+          name: linux-suffix-${{ inputs.provider || 'github' }}-${{ matrix.arch }}-${{ github.run_attempt }}
           path: candidate/benchmark-results/
           if-no-files-found: warn
           retention-days: 14

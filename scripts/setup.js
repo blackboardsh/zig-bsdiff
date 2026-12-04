@@ -8,7 +8,7 @@
  */
 
 import { execFileSync, execSync } from 'child_process';
-import { existsSync, mkdirSync, rmSync, unlinkSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, renameSync, rmSync, unlinkSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { resolveBuildTarget } from './build-target.js';
 import { ensureLibsaisSource, libsaisBuildKey } from './libsais-source.js';
@@ -155,22 +155,20 @@ async function vendorZig() {
       const tempDir = join(process.cwd(), 'vendors', 'zig-temp');
 
       // Download zip file
-      execSync(
-        `curl -L https://ziglang.org/download/${ZIG_VERSION}/${zigFolder}.zip -o "${zipPath}"`,
+      execFileSync('curl.exe',
+        ['--fail', '--location', `https://ziglang.org/download/${ZIG_VERSION}/${zigFolder}.zip`, '--output', zipPath],
         { stdio: 'inherit' }
       );
 
-      // Extract using PowerShell
-      execSync(
-        `powershell -ExecutionPolicy Bypass -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${tempDir}' -Force"`,
-        { stdio: 'inherit' }
-      );
-
-      // Move files using PowerShell
-      execSync(
-        `powershell -ExecutionPolicy Bypass -Command "Move-Item -Path '${tempDir}\\${zigFolder}\\zig.exe' -Destination '${vendorsDir}' -Force; Move-Item -Path '${tempDir}\\${zigFolder}\\lib' -Destination '${vendorsDir}' -Force"`,
-        { stdio: 'inherit' }
-      );
+      // Windows ships bsdtar with ZIP support. Avoid loading PowerShell 7's
+      // Archive module inside Windows PowerShell 5, which fails on CI images
+      // whose inherited PSModulePath includes both installations.
+      rmSync(tempDir, { recursive: true, force: true });
+      mkdirSync(tempDir, { recursive: true });
+      execFileSync('tar.exe', ['-xf', zipPath, '-C', tempDir], { stdio: 'inherit' });
+      for (const name of ['zig.exe', 'lib']) {
+        renameSync(join(tempDir, zigFolder, name), join(vendorsDir, name));
+      }
 
       // Clean up
       if (existsSync(zipPath)) {
