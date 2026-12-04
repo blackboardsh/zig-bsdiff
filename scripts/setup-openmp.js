@@ -100,7 +100,7 @@ export function buildOpenmp(options, root = process.cwd()) {
   mkdirSync(join(output, 'include'), { recursive: true });
   copyFileSync(join(build, 'runtime', 'src', 'libomp.a'), join(output, 'lib', 'libomp.a'));
   copyFileSync(join(build, 'runtime', 'src', 'omp.h'), join(output, 'include', 'omp.h'));
-  copyFileSync(join(source, 'LICENSE.TXT'), join(output, 'LICENSE.TXT'));
+  copyFileSync(join(source, 'openmp', 'LICENSE.TXT'), join(output, 'LICENSE.TXT'));
   writeFileSync(receiptPath, JSON.stringify({ key, identity, files: Object.fromEntries(artifacts.map(name => [name, fileSha256(join(output, name))])) }, null, 2) + '\n');
   console.log(`Built static OpenMP runtime: ${output}`);
   return output;

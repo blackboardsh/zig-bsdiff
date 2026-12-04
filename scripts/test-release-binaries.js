@@ -42,13 +42,14 @@ try {
   const patch = join(temporary, 'patch.bin');
   const restored = join(temporary, 'restored.bin');
   // Cross the production suffix threshold and exercise a size-changing patch.
-  const before = Buffer.alloc(2 * 1024 * 1024 + 257);
+  const before = Buffer.alloc(2 * 1024 * 1024 + 4096);
   let seed = 0x12345678;
   for (let index = 0; index < before.length; index++) {
     seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
     before[index] = seed & 255;
   }
   const after = Buffer.concat([before.subarray(0, 10000), Buffer.from('modified content'), before.subarray(10500), Buffer.from('new tail')]);
+  assert.ok(after.length >= 2 * 1024 * 1024, 'Keep both sides large enough for two diff chunks');
   const cleanEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(OMP_|KMP_)/.test(key)));
   const cases = parallelSuffix
     ? [
