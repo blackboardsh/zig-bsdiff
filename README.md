@@ -11,7 +11,7 @@ zig-bsdiff powers [Electrobun](https://github.com/blackboardsh/electrobun/)'s ba
 - **Fast**: Optimized with SIMD operations and efficient algorithms
 - **Small patches**: Uses zstd compression for minimal patch sizes
 - **Cross-platform**: Works on Linux, macOS, and Windows
-- **Multi-threaded**: Parallel compression for faster patch generation
+- **Multi-threaded**: Parallel matching and compression, plus parallel suffix generation on Linux ARM64
 - **TRDIFF10 format**: Compatible format with zstd compression
 
 We built this to power the built-in update diffing in Electrobun apps where it's used to diff the tar file of two versions of your app.
@@ -31,7 +31,10 @@ Windows ARM64 builds use Zig 0.17.0 with an explicit target:
 run `node scripts/setup.js --target=aarch64-windows-msvc`, then
 `zig build -Dtarget=aarch64-windows-msvc -Doptimize=ReleaseFast -Dcpu=baseline`.
 Install the Visual Studio ARM64 C++ build tools and Windows SDK first.
-Setup rebuilds libsais when the requested target changes. Use
+Setup verifies the pinned libsais source and rebuilds it when the target,
+compiler flags, source pin, or wrapper changes. The C library and Zig code use
+the same target and baseline CPU: Linux ARM64 builds are native ARM64 throughout.
+Use
 `zig build test-build -Dtarget=aarch64-windows-msvc` to create a test executable
 for an ARM64 machine. Release publication waits for native ARM64 unit tests
 and a roundtrip using the packaged bsdiff/bspatch executables.
@@ -42,7 +45,10 @@ Extract the tarball for your platform:
 tar -xzf zig-bsdiff-darwin-arm64.tar.gz
 ```
 
-This will give you two binaries: `bsdiff` and `bspatch`.
+This will give you two binaries, `bsdiff` and `bspatch`, and `LICENSE.libsais`
+for the bundled suffix-array library.
+Linux ARM64 releases also include `LICENSE.openmp` for the statically linked
+LLVM OpenMP runtime. No extra runtime installation is needed.
 
 ## Usage
 
@@ -69,6 +75,7 @@ Automatically detects the patch format (zstd or bzip2).
 - Bun (or Node.js)
 - Git
 - Zig 0.17.0 (downloaded automatically by setup)
+- CMake, Ninja, and Python 3 for Linux ARM64 musl builds
 
 ### Build Steps
 
@@ -97,6 +104,21 @@ bun dev
 ```
 
 The binaries will be in `zig-out/bin/`.
+
+To build the Linux ARM64 release backend, use the same explicit target for setup
+and Zig:
+
+```bash
+node scripts/setup.js --target=aarch64-linux
+vendors/zig/zig build -Dtarget=aarch64-linux -Dcpu=baseline -Doptimize=ReleaseFast
+```
+
+This builds pinned libsais 2.12.3 and a static LLVM OpenMP 22.1.8 runtime.
+Suffix generation uses up to 16 available CPUs for inputs of at least 1 MiB;
+`OMP_NUM_THREADS` can lower that limit. Smaller inputs and other release targets
+use the serial backend. Explicit GNU/Linux targets also stay serial. Matching
+and compression remain parallel on all platforms. Setup validates source and
+runtime checksums and invalidates cached libraries when backend settings change.
 
 ## How it Works
 

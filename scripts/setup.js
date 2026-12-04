@@ -8,12 +8,14 @@
  */
 
 import { execFileSync, execSync } from 'child_process';
-import { existsSync, mkdirSync, rmSync, unlinkSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, renameSync, rmSync, unlinkSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { resolveBuildTarget } from './build-target.js';
+import { ensureLibsaisSource, libsaisBuildKey } from './libsais-source.js';
+import { libsaisBackend } from './build-backend.js';
+import { buildOpenmp } from './setup-openmp.js';
 
 const ZIG_VERSION = '0.17.0';
-const LIBSAIS_VERSION = '2.8.6';
 
 async function initSubmodules() {
   console.log('Initializing git submodules...');
@@ -31,31 +33,29 @@ async function vendorLibsais() {
   const libsaisLib = join(libsaisDir, 'libsais.a');
   const targetStamp = join(libsaisDir, '.build-target');
   const zigTarget = resolveBuildTarget();
-  const buildKey = `${zigTarget}:${ZIG_VERSION}:${LIBSAIS_VERSION}`;
-
-  // Check if libsais is already compiled
-  if (existsSync(libsaisLib) && existsSync(targetStamp) && readFileSync(targetStamp, 'utf8') === buildKey) {
-    console.log('✓ libsais already vendored and compiled');
-    return;
-  }
-
+  const backend = libsaisBackend(zigTarget);
+  const wrapperDir = join(process.cwd(), 'src', 'libsais-wrapper');
+  // Compile for the artifact, which may differ from the compiler's host.
+  const cflags = ['-target', zigTarget, '-mcpu=baseline', '-c', '-O3', '-std=c99'];
   const platform = process.platform;
 
   console.log('Vendoring libsais...');
 
   try {
-    // Create vendors directory if it doesn't exist
-    mkdirSync(join(process.cwd(), 'vendors'), { recursive: true });
-
-    // Download and extract libsais if not already downloaded
-    if (!existsSync(join(libsaisDir, 'libsais.h'))) {
-      mkdirSync(libsaisDir, { recursive: true });
-      const url = `https://github.com/IlyaGrebnov/libsais/archive/refs/tags/v${LIBSAIS_VERSION}.tar.gz`;
-      execSync(
-        `curl -L ${url} | tar -xz --strip-components=2 -C ${libsaisDir} libsais-${LIBSAIS_VERSION}/src libsais-${LIBSAIS_VERSION}/include`,
-        { stdio: 'inherit' }
-      );
-      console.log('✓ libsais source downloaded');
+    // Check the actual source contents before trusting a compiled cache. A
+    // version change must replace old sources, not just change the build stamp.
+    if (ensureLibsaisSource(libsaisDir)) console.log('✓ Pinned libsais source verified and installed');
+    let runtime = null;
+    if (backend.name === 'openmp') {
+      const runtimeDir = buildOpenmp({ target: backend.runtimeTarget, jobs: 4 });
+      const receipt = JSON.parse(readFileSync(join(runtimeDir, 'receipt.json'), 'utf8'));
+      runtime = { key: receipt.key, identity: receipt.identity, files: receipt.files };
+      cflags.push('-DLIBSAIS_OPENMP', '-fopenmp', '-I', join(runtimeDir, 'include'));
+    }
+    const buildKey = libsaisBuildKey({ target: zigTarget, zigVersion: ZIG_VERSION, cflags, wrapperDir, backend, runtime });
+    if (existsSync(libsaisLib) && existsSync(targetStamp) && readFileSync(targetStamp, 'utf8') === buildKey) {
+      console.log('✓ libsais already vendored and compiled');
+      return;
     }
 
     // Compile libsais using the vendored Zig's clang (`zig cc`) on every
@@ -74,10 +74,6 @@ async function vendorLibsais() {
 
     const zigBinary = platform === 'win32' ? 'zig.exe' : 'zig';
     const zigPath = join(process.cwd(), 'vendors', 'zig', zigBinary);
-    const wrapperDir = join(process.cwd(), 'src', 'libsais-wrapper');
-
-    // Compile for the artifact, which may differ from the compiler's host.
-    const cflags = ['-target', zigTarget, '-mcpu=baseline', '-c', '-O3', '-std=c99'];
     // Invalidate the old stamp before rebuilding, including failed rebuilds.
     if (existsSync(targetStamp)) unlinkSync(targetStamp);
 
@@ -169,22 +165,20 @@ async function vendorZig() {
       const tempDir = join(process.cwd(), 'vendors', 'zig-temp');
 
       // Download zip file
-      execSync(
-        `curl -L https://ziglang.org/download/${ZIG_VERSION}/${zigFolder}.zip -o "${zipPath}"`,
+      execFileSync('curl.exe',
+        ['--fail', '--location', `https://ziglang.org/download/${ZIG_VERSION}/${zigFolder}.zip`, '--output', zipPath],
         { stdio: 'inherit' }
       );
 
-      // Extract using PowerShell
-      execSync(
-        `powershell -ExecutionPolicy Bypass -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${tempDir}' -Force"`,
-        { stdio: 'inherit' }
-      );
-
-      // Move files using PowerShell
-      execSync(
-        `powershell -ExecutionPolicy Bypass -Command "Move-Item -Path '${tempDir}\\${zigFolder}\\zig.exe' -Destination '${vendorsDir}' -Force; Move-Item -Path '${tempDir}\\${zigFolder}\\lib' -Destination '${vendorsDir}' -Force"`,
-        { stdio: 'inherit' }
-      );
+      // Windows ships bsdtar with ZIP support. Avoid loading PowerShell 7's
+      // Archive module inside Windows PowerShell 5, which fails on CI images
+      // whose inherited PSModulePath includes both installations.
+      rmSync(tempDir, { recursive: true, force: true });
+      mkdirSync(tempDir, { recursive: true });
+      execFileSync('tar.exe', ['-xf', zipPath, '-C', tempDir], { stdio: 'inherit' });
+      for (const name of ['zig.exe', 'lib']) {
+        renameSync(join(tempDir, zigFolder, name), join(vendorsDir, name));
+      }
 
       // Clean up
       if (existsSync(zipPath)) {

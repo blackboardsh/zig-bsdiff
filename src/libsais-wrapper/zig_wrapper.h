@@ -11,6 +11,17 @@ int64_t zig_libsais64_wrapper(
     int64_t n
 );
 
+// Uses the threaded backend when compiled in and worthwhile for this input.
+// requested_threads reports the request; the runtime may supply fewer workers.
+// Returns -3 if the caller's CPU affinity could not be saved or restored.
+int64_t zig_libsais64_parallel_wrapper(
+    const uint8_t * T,
+    int64_t * SA,
+    int64_t n,
+    int32_t available_cpus,
+    int32_t * requested_threads
+);
+
 // Constructs the permuted longest common prefix array (PLCP)
 int64_t zig_libsais64_plcp(
     const uint8_t * T,

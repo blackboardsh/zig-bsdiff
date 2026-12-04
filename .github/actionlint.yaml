@@ -1,0 +1,4 @@
+self-hosted-runner:
+  labels:
+    - namespace-profile-linux-arm
+    - namespace-profile-linux-x64

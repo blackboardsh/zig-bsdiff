@@ -4,6 +4,11 @@ pub fn build(b: *std.Build) void {
     // zig build -Doptimize=Debug to enable debug mode
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Keep in sync with scripts/build-backend.js: only Linux ARM musl has a
+    // qualified parallel suffix backend. GNU builds and other targets remain
+    // serial. Setup compiles the runtime for the exact requested target.
+    const suffix_openmp = target.result.cpu.arch == .aarch64 and
+        target.result.os.tag == .linux and target.result.abi == .musl;
 
     const zstd_translation = b.addTranslateC(.{
         .root_source_file = b.path("zstd/lib/zstd.h"),
@@ -80,6 +85,7 @@ pub fn build(b: *std.Build) void {
     });
     bsdiff_module.linkLibrary(libzstd);
     bsdiff_module.addObjectFile(b.path("vendors/libsais/libsais.a"));
+    if (suffix_openmp) linkSuffixRuntime(b, bsdiff_module);
     bsdiff_module.addImport("zstd", zstd_bindings);
     bsdiff_module.addImport("libsais", libsais_bindings);
 
@@ -119,6 +125,7 @@ pub fn build(b: *std.Build) void {
     tests_module.addImport("libsais", libsais_bindings);
     tests_module.linkLibrary(libzstd);
     tests_module.addObjectFile(b.path("vendors/libsais/libsais.a"));
+    if (suffix_openmp) linkSuffixRuntime(b, tests_module);
 
     const tests = b.addTest(.{
         .root_module = tests_module,
@@ -129,4 +136,14 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_tests.step);
     const test_build_step = b.step("test-build", "Build tests for execution on the target machine");
     test_build_step.dependOn(&b.addInstallArtifact(tests, .{}).step);
+}
+
+fn linkSuffixRuntime(b: *std.Build, module: *std.Build.Module) void {
+    module.addObjectFile(b.path("vendors/openmp/aarch64-linux/lib/libomp.a"));
+    module.link_libc = true;
+    // These resolve to Zig's static musl libraries, not an installed libomp or
+    // C++ runtime. bspatch does not use the suffix backend and stays unchanged.
+    for ([_][]const u8{ "pthread", "m", "dl" }) |library| {
+        module.linkSystemLibrary(library, .{});
+    }
 }

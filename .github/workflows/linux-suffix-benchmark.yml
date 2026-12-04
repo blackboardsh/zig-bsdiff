@@ -1,0 +1,172 @@
+name: Linux suffix benchmark
+run-name: Linux suffix benchmark (${{ inputs.mode || 'comparison' }}, ${{ inputs.provider || 'github' }}, ${{ inputs.cpus || '4' }} CPUs)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Production qualification runs only Namespace ARM; comparison includes ARM and x64
+        type: choice
+        required: true
+        default: production-arm
+        options:
+          - production-arm
+          - comparison
+      provider:
+        description: Runner provider (production-arm requires namespace)
+        type: choice
+        required: true
+        default: namespace
+        options:
+          - github
+          - namespace
+      cpus:
+        description: Allowed logical CPUs (production-arm requires 16)
+        type: choice
+        required: true
+        default: '16'
+        options:
+          - '4'
+          - '16'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-suffix-benchmark-${{ github.ref }}-${{ inputs.mode || 'comparison' }}-${{ inputs.provider || 'github' }}-${{ inputs.cpus || '4' }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: Native ${{ inputs.provider || 'github' }} ${{ matrix.arch }} ${{ inputs.cpus || '4' }} CPUs (${{ inputs.mode || 'comparison' }})
+    runs-on: ${{ inputs.provider == 'namespace' && matrix.namespaceRunner || matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.mode == 'production-arm' && '{"include":[{"runner":"ubuntu-24.04-arm","namespaceRunner":"namespace-profile-linux-arm","arch":"arm64","target":"aarch64-linux"}]}' || '{"include":[{"runner":"ubuntu-24.04-arm","namespaceRunner":"namespace-profile-linux-arm","arch":"arm64","target":"aarch64-linux"},{"runner":"ubuntu-24.04","namespaceRunner":"namespace-profile-linux-x64","arch":"x64","target":"x86_64-linux"}]}') }}
+    env:
+      BENCHMARK_PROVIDER: ${{ inputs.provider || 'github' }}
+      BENCHMARK_RUNNER_LABEL: ${{ inputs.provider == 'namespace' && matrix.namespaceRunner || matrix.runner }}
+      BENCHMARK_MODE: ${{ inputs.mode || 'comparison' }}
+      BENCHMARK_CPUS: ${{ inputs.cpus || '4' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: candidate
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - name: Check out serial libsais 2.8.6 baseline
+        uses: actions/checkout@v4
+        with:
+          path: baseline
+          ref: ${{ inputs.mode == 'production-arm' && 'f8b30fa6a696da7a1886a3a23d38df2ee9323f76' || '18eef2a8bfe32c438abc2133ea489ab8c74909b9' }}
+          submodules: recursive
+      - name: Check out the pinned Electrobun streaming reader
+        if: inputs.mode == 'production-arm'
+        uses: actions/checkout@v4
+        with:
+          repository: blackboardsh/electrobun
+          path: stream-electrobun
+          ref: c81a043fb3ee16d0bee477ecde08b915404725d1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Record runner selection
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { mkdirSync, writeFileSync } from 'node:fs';
+          if (process.env.BENCHMARK_MODE === 'production-arm') {
+            assert.equal(process.env.BENCHMARK_PROVIDER, 'namespace');
+            assert.equal(process.env.BENCHMARK_CPUS, '16');
+            assert.equal(process.arch, 'arm64');
+          }
+          mkdirSync('benchmark-results', { recursive: true });
+          writeFileSync('benchmark-results/provider.json', JSON.stringify({
+            mode: process.env.BENCHMARK_MODE,
+            cpus: Number(process.env.BENCHMARK_CPUS),
+            provider: process.env.BENCHMARK_PROVIDER,
+            requestedRunner: process.env.BENCHMARK_RUNNER_LABEL,
+            runnerName: process.env.RUNNER_NAME,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            commit: process.env.GITHUB_SHA,
+          }, null, 2) + '\n');
+          NODE
+      - name: Install benchmark tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends cmake ninja-build python3 zstd time binutils file
+      - name: Build candidate with native baseline ISA
+        run: |
+          node --test scripts/build-target.test.js scripts/build-backend.test.js scripts/libsais-source.test.js scripts/openmp-source.test.js
+          node scripts/setup.js --target=${{ matrix.target }}
+          vendors/zig/zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }} -Dcpu=baseline
+          node scripts/package-binaries.js
+          node scripts/test-release-binaries.js dist ${{ matrix.arch }}
+          vendors/zig/zig build test -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }} -Dcpu=baseline
+      - name: Verify suffix affinity with runtime binding enabled
+        if: inputs.mode == 'production-arm'
+        run: |
+          vendors/zig/zig build test-build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }} -Dcpu=baseline
+          OMP_PROC_BIND=close OMP_PLACES=cores zig-out/bin/test
+      - name: Build pinned baseline with the same Zig compiler
+        working-directory: baseline
+        run: |
+          test "$(../candidate/vendors/zig/zig version)" = 0.17.0
+          mkdir -p vendors
+          ln -s "$GITHUB_WORKSPACE/candidate/vendors/zig" vendors/zig
+          node scripts/setup.js --target=${{ matrix.target }}
+          vendors/zig/zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }} -Dcpu=baseline
+      - name: Build the actual Electrobun streaming patch reader
+        if: inputs.mode == 'production-arm'
+        run: |
+          mkdir -p benchmark-stream
+          cat > benchmark-stream/check.zig <<'ZIG'
+          const std = @import("std");
+          const stream_patch = @import("stream_patch");
+          pub fn main(init: std.process.Init) !void {
+              const args = try init.minimal.args.toSlice(init.arena.allocator());
+              if (args.len != 4) return error.ExpectedOldPatchOutputPaths;
+              const io = init.io;
+              const old = try std.Io.Dir.cwd().openFile(io, args[1], .{});
+              defer old.close(io);
+              const patch = try std.Io.Dir.cwd().openFile(io, args[2], .{});
+              defer patch.close(io);
+              const output = try std.Io.Dir.cwd().createFile(io, args[3], .{});
+              defer output.close(io);
+              var buffer: [64 * 1024]u8 = undefined;
+              var writer = output.writer(io, &buffer);
+              const written = try stream_patch.apply(init.gpa, io, patch, old, (try old.stat(io)).size, &writer.interface);
+              try writer.interface.flush();
+              if ((try output.stat(io)).size != written) return error.IncompleteOutput;
+              std.debug.print("Electrobun streaming reader restored {d} bytes\n", .{written});
+          }
+          ZIG
+          vendors/zig/zig build-exe -O ReleaseFast -target aarch64-linux -mcpu=baseline \
+            --dep stream_patch -Mroot=benchmark-stream/check.zig \
+            -Mstream_patch=../stream-electrobun/package/src/extractor/stream_patch.zig \
+            -femit-bin=benchmark-stream/check
+      - name: Prepare identical pinned application bytes
+        run: node scripts/benchmark-fixture.mjs
+      - name: Verify native binaries and measure six roundtrips
+        run: |
+          if [[ "$BENCHMARK_MODE" == production-arm ]]; then
+            node scripts/benchmark-linux.mjs --mode="$BENCHMARK_MODE" --cpus="$BENCHMARK_CPUS" \
+              --stream-patcher=benchmark-stream/check --stream-source=../stream-electrobun
+          else
+            node scripts/benchmark-linux.mjs --mode="$BENCHMARK_MODE" --cpus="$BENCHMARK_CPUS"
+          fi
+      - name: Upload measurements and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-suffix-${{ inputs.mode || 'comparison' }}-${{ inputs.provider || 'github' }}-${{ matrix.arch }}-${{ inputs.cpus || '4' }}cpu-${{ github.run_attempt }}
+          path: candidate/benchmark-results/
+          if-no-files-found: warn
+          retention-days: 14
