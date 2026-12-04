@@ -1,0 +1,90 @@
+name: Linux parallel suffix experiment
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/linux-arm-suffix-performance]
+    paths:
+      - .github/workflows/linux-openmp-benchmark.yml
+      - scripts/openmp-source*.js
+      - scripts/setup-openmp.js
+      - scripts/benchmark-suffix-openmp.*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-openmp-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  namespace-arm:
+    name: Namespace ARM serial vs 1–16 suffix threads
+    runs-on: namespace-profile-linux-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BENCHMARK_PROVIDER: namespace
+      BENCHMARK_RUNNER_LABEL: namespace-profile-linux-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Record experiment runner
+        run: |
+          node --input-type=module <<'NODE'
+          import { mkdirSync, writeFileSync } from 'node:fs';
+          mkdirSync('benchmark-results/openmp', { recursive: true });
+          writeFileSync('benchmark-results/openmp/provider.json', JSON.stringify({
+            provider: process.env.BENCHMARK_PROVIDER,
+            requestedRunner: process.env.BENCHMARK_RUNNER_LABEL,
+            runnerName: process.env.RUNNER_NAME,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            commit: process.env.GITHUB_SHA,
+          }, null, 2) + '\n');
+          NODE
+      - name: Install native build and measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends cmake ninja-build python3 zstd time binutils file
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - name: Verify and stage pinned build inputs
+        run: |
+          node --test scripts/build-target.test.js scripts/libsais-source.test.js scripts/openmp-source.test.js
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+          import { dirname, resolve } from 'node:path';
+          import { ensureLibsaisSource } from './scripts/libsais-source.js';
+          assert.equal(process.arch, 'arm64');
+          assert.equal(execFileSync('zig', ['version'], { encoding: 'utf8' }).trim(), '0.17.0');
+          const zig = realpathSync(execFileSync('which', ['zig'], { encoding: 'utf8' }).trim());
+          mkdirSync('vendors', { recursive: true });
+          rmSync('vendors/zig', { recursive: true, force: true });
+          symlinkSync(dirname(zig), 'vendors/zig', 'dir');
+          ensureLibsaisSource(resolve('vendors/libsais'));
+          NODE
+      - name: Build pinned static OpenMP for native Linux musl
+        run: |
+          node scripts/setup-openmp.js --target=aarch64-linux --jobs=8 2>&1 | tee benchmark-results/openmp/runtime-build.log
+      - name: Prepare identical pinned application bytes
+        run: node scripts/benchmark-fixture.mjs
+      - name: Verify exact suffix arrays and measure thread scaling
+        run: node scripts/benchmark-suffix-openmp.mjs --target=aarch64-linux
+      - name: Upload experiment measurements and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: suffix-openmp-namespace-arm64-${{ github.run_attempt }}
+          path: benchmark-results/openmp/
+          if-no-files-found: error
+          retention-days: 14

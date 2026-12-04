@@ -17,6 +17,7 @@ vendors/
 # Local performance fixtures and reports
 benchmark-fixtures/
 benchmark-results/
+benchmark-build/
 
 # OS files
 .DS_Store
