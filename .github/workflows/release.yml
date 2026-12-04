@@ -105,7 +105,7 @@ jobs:
           done
 
       - name: Test build target selection
-        run: node --test scripts/build-target.test.js
+        run: node --test scripts/build-target.test.js scripts/libsais-source.test.js
 
       - name: Test
         if: matrix.cross != true
@@ -137,9 +137,9 @@ jobs:
         run: |
           cd dist
           if [ "${{ matrix.platform }}" = "win32" ]; then
-            tar -czf ../zig-bsdiff-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz bsdiff.exe bspatch.exe
+            tar -czf ../zig-bsdiff-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz bsdiff.exe bspatch.exe LICENSE.libsais
           else
-            tar -czf ../zig-bsdiff-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz bsdiff bspatch
+            tar -czf ../zig-bsdiff-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz bsdiff bspatch LICENSE.libsais
           fi
 
       - name: Upload artifact

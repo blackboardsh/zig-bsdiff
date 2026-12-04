@@ -1,6 +1,42 @@
 const std = @import("std");
 const bsdiff = @import("bsdiff.zig");
 const bspatch = @import("bspatch.zig");
+const libsais = @import("libsais");
+
+test "vendored suffix arrays match a reference sort without modifying input" {
+    var prng = std.Random.DefaultPrng.init(0x12_03);
+    const random = prng.random();
+    var bytes: [4096]u8 = undefined;
+    for (0..4) |pattern| {
+        for (&bytes, 0..) |*byte, index| {
+            byte.* = switch (pattern) {
+                0 => 0,
+                1 => @truncate(index),
+                2 => @truncate(255 - index % 256),
+                else => random.int(u8),
+            };
+        }
+        for ([_]usize{ 1, 2, 31, 256, 4096 }) |length| {
+            const original = bytes;
+            const actual = try std.testing.allocator.alloc(i64, length + 2);
+            defer std.testing.allocator.free(actual);
+            @memset(actual, -1);
+            const expected = try std.testing.allocator.alloc(i64, length);
+            defer std.testing.allocator.free(expected);
+            for (expected, 0..) |*index, position| index.* = @intCast(position);
+            std.sort.heap(i64, expected, @as([]const u8, bytes[0..length]), struct {
+                fn lessThan(input: []const u8, a: i64, b: i64) bool {
+                    return std.mem.order(u8, input[@intCast(a)..], input[@intCast(b)..]) == .lt;
+                }
+            }.lessThan);
+            try std.testing.expectEqual(@as(i64, 0), libsais.zig_libsais64_wrapper(bytes[0..length].ptr, actual[1..].ptr, @intCast(length)));
+            try std.testing.expectEqualSlices(i64, expected, actual[1 .. length + 1]);
+            try std.testing.expectEqual(@as(i64, -1), actual[0]);
+            try std.testing.expectEqual(@as(i64, -1), actual[length + 1]);
+            try std.testing.expectEqualSlices(u8, &original, &bytes);
+        }
+    }
+}
 
 const FileSpec = struct {
     path: []const u8,

@@ -1,0 +1,92 @@
+name: Linux suffix benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/linux-arm-suffix-performance]
+    paths:
+      - .github/workflows/linux-suffix-benchmark.yml
+      - scripts/benchmark*.mjs
+      - scripts/setup.js
+      - scripts/build-target.js
+      - scripts/libsais-source*.js
+      - scripts/test-release-binaries.js
+      - build.zig
+      - bsdiff.zig
+      - bspatch.zig
+      - tests.zig
+      - src/libsais-wrapper/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-suffix-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: Native ${{ matrix.arch }} baseline vs candidate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            target: aarch64-linux
+          - runner: ubuntu-24.04
+            arch: x64
+            target: x86_64-linux
+    defaults:
+      run:
+        shell: bash
+        working-directory: candidate
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - name: Check out serial libsais 2.8.6 baseline
+        uses: actions/checkout@v4
+        with:
+          path: baseline
+          ref: 18eef2a8bfe32c438abc2133ea489ab8c74909b9
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install benchmark tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends zstd time binutils
+      - name: Build candidate with native baseline ISA
+        run: |
+          node --test scripts/build-target.test.js scripts/libsais-source.test.js
+          node scripts/setup.js --target=${{ matrix.target }}
+          vendors/zig/zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }} -Dcpu=baseline
+          node scripts/test-release-binaries.js zig-out/bin ${{ matrix.arch }}
+          vendors/zig/zig build test -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }} -Dcpu=baseline
+      - name: Build pinned baseline with the same Zig compiler
+        working-directory: baseline
+        run: |
+          test "$(../candidate/vendors/zig/zig version)" = 0.17.0
+          mkdir -p vendors
+          ln -s "$GITHUB_WORKSPACE/candidate/vendors/zig" vendors/zig
+          node scripts/setup.js --target=${{ matrix.target }}
+          vendors/zig/zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }} -Dcpu=baseline
+      - name: Prepare identical pinned application bytes
+        run: node scripts/benchmark-fixture.mjs
+      - name: Verify native binaries and measure six roundtrips
+        run: node scripts/benchmark-linux.mjs
+      - name: Upload measurements and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-suffix-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: candidate/benchmark-results/
+          if-no-files-found: warn
+          retention-days: 14

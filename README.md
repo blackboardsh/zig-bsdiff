@@ -31,7 +31,10 @@ Windows ARM64 builds use Zig 0.17.0 with an explicit target:
 run `node scripts/setup.js --target=aarch64-windows-msvc`, then
 `zig build -Dtarget=aarch64-windows-msvc -Doptimize=ReleaseFast -Dcpu=baseline`.
 Install the Visual Studio ARM64 C++ build tools and Windows SDK first.
-Setup rebuilds libsais when the requested target changes. Use
+Setup verifies the pinned libsais source and rebuilds it when the target,
+compiler flags, source pin, or wrapper changes. The C library and Zig code use
+the same target and baseline CPU: Linux ARM64 builds are native ARM64 throughout.
+Use
 `zig build test-build -Dtarget=aarch64-windows-msvc` to create a test executable
 for an ARM64 machine. Release publication waits for native ARM64 unit tests
 and a roundtrip using the packaged bsdiff/bspatch executables.
@@ -42,7 +45,8 @@ Extract the tarball for your platform:
 tar -xzf zig-bsdiff-darwin-arm64.tar.gz
 ```
 
-This will give you two binaries: `bsdiff` and `bspatch`.
+This will give you two binaries, `bsdiff` and `bspatch`, and `LICENSE.libsais`
+for the bundled suffix-array library.
 
 ## Usage
 

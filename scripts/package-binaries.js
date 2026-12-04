@@ -39,6 +39,8 @@ async function packageBinaries() {
     }
   }
 
+  await copyFile(join(rootDir, 'vendors', 'libsais', 'LICENSE'), join(distDir, 'LICENSE.libsais'));
+
   console.log('Binaries packaged successfully!');
 }
 
